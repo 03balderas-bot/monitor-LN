@@ -1,6 +1,7 @@
 streamlit
 pandas
 numpy
+altair
 plotly
 matplotlib
 reportlab
