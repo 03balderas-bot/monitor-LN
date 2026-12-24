@@ -1,0 +1,68 @@
+{
+  "corte": {
+    "corte": "20261210",
+    "padron": 373217,
+    "lista": 368607,
+    "padron_re": 373217,
+    "lista_re": 368607,
+    "jov_padron": 15718,
+    "jov_lista": 14983,
+    "may_padron": 54228,
+    "may_lista": 53552,
+    "nat_padron": 338423,
+    "for_padron": 33062,
+    "hij_padron": 1679,
+    "natural_padron": 53,
+    "nat_lista": 334304,
+    "for_lista": 32621,
+    "hij_lista": 1629,
+    "natural_lista": 53
+  },
+  "base": {
+    "corte": "20261203",
+    "padron": 372932,
+    "lista": 368095,
+    "padron_re": 372932,
+    "lista_re": 368095,
+    "jov_padron": 15705,
+    "jov_lista": 14877,
+    "may_padron": 54145,
+    "may_lista": 53435,
+    "nat_padron": 338162,
+    "for_padron": 33044,
+    "hij_padron": 1673,
+    "natural_padron": 53,
+    "nat_lista": 333837,
+    "for_lista": 32585,
+    "hij_lista": 1620,
+    "natural_lista": 53
+  },
+  "pef_2024": {
+    "corte": "PEF_2024",
+    "padron": 353921,
+    "lista": 353473,
+    "padron_re": 353921,
+    "lista_re": 353473,
+    "jov_padron": 13311,
+    "jov_lista": 13279,
+    "may_padron": 50029,
+    "may_lista": 49973,
+    "nat_padron": 321875,
+    "for_padron": 30961,
+    "hij_padron": 1037,
+    "natural_padron": 48,
+    "nat_lista": 321488,
+    "for_lista": 30912,
+    "hij_lista": 1025,
+    "natural_lista": 48
+  },
+  "alcance": {
+    "entidad": 20,
+    "distrito": 3
+  },
+  "tablas": {
+    "padron_lista": "PE_SEX.PADRON_ELECTORAL/LISTA_NOMINAL",
+    "edades": "PE_RE.PE_JOVENES_18_19/LNE_JOVENES_18_19/PE_MAS_DE_65/LNE_MAS_DE_65",
+    "origen": "PE_EO.PADRON_*/LISTA_*"
+  }
+}
