@@ -58,7 +58,8 @@
   },
   "alcance": {
     "entidad": 20,
-    "distrito": 3
+    "distrito": 3,
+    "incluye_extranjero": false
   },
   "tablas": {
     "padron_lista": "PE_SEX.PADRON_ELECTORAL/LISTA_NOMINAL",

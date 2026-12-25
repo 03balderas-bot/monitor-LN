@@ -13,10 +13,13 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import shutil
 import sqlite3
+import tempfile
 import webbrowser
+import zipfile
 from pathlib import Path
 
 import matplotlib
@@ -49,9 +52,17 @@ BLANCO = "#FFFFFF"
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
          "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
-F_REG = fm.FontProperties(fname=str(FUENTES / "segoeui.ttf"))
-F_SEMI = fm.FontProperties(fname=str(FUENTES / "seguisb.ttf"))
-F_BOLD = fm.FontProperties(fname=str(FUENTES / "segoeuib.ttf"))
+def _fuente(archivos: list[str], peso: str) -> fm.FontProperties:
+    for archivo in archivos:
+        ruta = FUENTES / archivo
+        if ruta.exists():
+            return fm.FontProperties(fname=str(ruta))
+    return fm.FontProperties(family="DejaVu Sans", weight=peso)
+
+
+F_REG = _fuente(["segoeui.ttf", "SegoeUI.ttf"], "normal")
+F_SEMI = _fuente(["seguisb.ttf", "SegoeUI-Semibold.ttf"], "normal")
+F_BOLD = _fuente(["segoeuib.ttf", "SegoeUI-Bold.ttf"], "bold")
 
 CORTE_PEF = "PEF_2024"
 
@@ -69,7 +80,8 @@ CATALOGO_ENTIDADES = {
 }
 
 
-def ambito(entidad: int, distrito: int | None) -> dict:
+def ambito(entidad: int, distrito: int | None,
+           incluir_extranjero: bool = False) -> dict:
     nombre = CATALOGO_ENTIDADES.get(entidad, f"Entidad {entidad}")
     if distrito:
         return {
@@ -83,6 +95,12 @@ def ambito(entidad: int, distrito: int | None) -> dict:
             "pie": f"entidad {entidad}, distrito {distrito:02d}",
             "titulo": f"Distrito {distrito:02d} de {nombre}",
         }
+    pie_txt = f"entidad {entidad}, todos los distritos"
+    titulo = f"Estado de {nombre} (entidad {entidad:02d}, todos los distritos)"
+    if incluir_extranjero:
+        pie_txt = f"entidad {entidad}, todos los distritos + extranjero (ID 0)"
+        titulo = (f"Estado de {nombre} (entidad {entidad:02d}, todos los distritos "
+                  "+ residentes en el extranjero ID 0)")
     return {
         "entidad": entidad,
         "distrito": None,
@@ -91,14 +109,22 @@ def ambito(entidad: int, distrito: int | None) -> dict:
         "lugar": f"el estado de {nombre}",
         "de_lugar": f"de {nombre}",
         "derecha": f"Entidad {entidad:02d} \u00b7 {nombre}",
-        "pie": f"entidad {entidad}, todos los distritos",
-        "titulo": f"Estado de {nombre} (entidad {entidad:02d}, todos los distritos)",
+        "pie": pie_txt,
+        "titulo": titulo,
     }
 
 
 # ----------------------------------------------------------------- datos
 def es_fecha(corte: str) -> bool:
     return len(corte) == 8 and corte.isdigit()
+
+
+def normalizar_corte(corte: str) -> str:
+    v = str(corte).strip()
+    limpio = v.replace("-", "")
+    if len(limpio) == 8 and limpio.isdigit():
+        return limpio
+    return v
 
 
 def fecha_larga(corte: str) -> str:
@@ -139,11 +165,15 @@ def corte_anterior(conn: sqlite3.Connection, corte: str) -> str:
 
 
 def leer(conn: sqlite3.Connection, corte: str, entidad: int,
-         distrito: int | None) -> dict:
+         distrito: int | None, incluir_extranjero: bool = False) -> dict:
     if distrito:
         filtro = "CLAVE_ENTIDAD = ? AND CLAVE_DISTRITO = ? AND FECHA_CORTE = ?"
         args = (entidad, distrito, corte)
         donde = f"entidad {entidad}, distrito {distrito:02d}"
+    elif incluir_extranjero:
+        filtro = "CLAVE_ENTIDAD = ? AND FECHA_CORTE = ?"
+        args = (entidad, corte)
+        donde = f"entidad {entidad} (incluye extranjero ID 0)"
     else:
         filtro = "CLAVE_ENTIDAD = ? AND CLAVE_DISTRITO != 0 AND FECHA_CORTE = ?"
         args = (entidad, corte)
@@ -155,7 +185,7 @@ def leer(conn: sqlite3.Connection, corte: str, entidad: int,
     if not conn.execute(
         f"SELECT 1 FROM PE_SEX WHERE {filtro} LIMIT 1", args
     ).fetchone():
-        raise SystemExit(f"No hay datos del corte {corte} para {donde}.")
+        raise ValueError(f"No hay datos del corte {corte} para {donde}.")
     re = conn.execute(
         "SELECT COALESCE(SUM(PADRON_ELECTORAL), 0), COALESCE(SUM(LISTA_NOMINAL), 0), "
         "COALESCE(SUM(PE_JOVENES_18_19), 0), COALESCE(SUM(LNE_JOVENES_18_19), 0), "
@@ -172,7 +202,7 @@ def leer(conn: sqlite3.Connection, corte: str, entidad: int,
         f"FROM PE_EO WHERE {filtro}", args
     ).fetchone()
     if sex[0] != re[0] or sex[0] != sum(eo[:4]):
-        raise SystemExit(f"Inconsistencia en el corte {corte}: "
+        raise ValueError(f"Inconsistencia en el corte {corte}: "
                          f"PE_SEX={sex[0]:,}, PE_RE={re[0]:,}, PE_EO={sum(eo[:4]):,}")
     return {
         "corte": corte,
@@ -256,14 +286,25 @@ def encabezado_sabias(ax, lineas: list[str]):
     txt(ax, 64, 162, "Sab\u00edas que...", 62, AMBAR, bold=True)
     y = 252
     for linea in lineas:
-        txt(ax, 64, y, linea, 37, SLATE, semi=True)
+        px = 37
+        ancho = ancho_texto(linea, px, F_SEMI)
+        if ancho > 950:
+            px = round(px * 950 / ancho, 1)
+        txt(ax, 64, y, linea, px, SLATE, semi=True)
         y += 47
     return y
 
 
-def ancho_texto(texto: str, px: float, fuente=F_REG) -> float:
-    tp = TextPath((0, 0), texto, size=px * 0.72, prop=fuente)
+def ancho_texto(texto: str, px: float, fuente=None) -> float:
+    tp = TextPath((0, 0), texto, size=px * 0.72, prop=fuente or F_REG)
     return tp.get_extents().width * 100 / 72
+
+
+def txt_ajustado(ax, x, y, s, px, ancho_max=960, color=MUTED, ha="left"):
+    ancho = ancho_texto(s, px)
+    if ancho > ancho_max:
+        px = round(px * ancho_max / ancho, 1)
+    return txt(ax, x, y, s, px, color, ha=ha)
 
 
 def pie(ax, corte: str, indice: int, fuente: str, sc: dict, total: int = 6):
@@ -350,9 +391,9 @@ def tarjeta_cifras(datos: dict, sc: dict, carpeta: Path) -> Path:
         txt(ax, 104, yy + 80, num(valor), 104, color_num, bold=True)
         txt(ax, 992, yy + 212, "personas", 23, color_label, ha="right")
 
-    txt(ax, 64, y0 + 2 * alto + 24 + 34,
+    txt_ajustado(ax, 64, y0 + 2 * alto + 24 + 34,
         f"La Lista Nominal equivale al {pct(datos['lista'], datos['padron'])} "
-        f"del Padr\u00f3n Electoral.", 24, MUTED)
+        f"del Padr\u00f3n Electoral.", 24)
     pie(ax, datos["corte"], 1, "PE_SEX", sc)
     return guardar(fig, carpeta, "01_cifras_corte.jpg")
 
@@ -372,9 +413,9 @@ def tarjeta_comparativa(datos: dict, base: dict, sc: dict, carpeta: Path) -> Pat
                       base["lista"], datos["lista"],
                       f"Corte {fecha_corta(base['corte'])}",
                       f"Corte {fecha_corta(datos['corte'])}")
-    txt(ax, 64, y0 + 2 * 264 + 24,
+    txt_ajustado(ax, 64, y0 + 2 * 264 + 24,
         "Variaci\u00f3n entre dos cortes de la misma serie del Padr\u00f3n Electoral "
-        "y la Lista Nominal.", 22, MUTED)
+        "y la Lista Nominal.", 22)
     pie(ax, datos["corte"], 2, "PE_SEX", sc)
     return guardar(fig, carpeta, "02_comparativo_cortes.jpg")
 
@@ -394,9 +435,9 @@ def tarjeta_pef(datos: dict, pef: dict, sc: dict, carpeta: Path) -> Path:
                       pef["lista"], datos["lista"],
                       "PEF 2024 (2 de junio de 2024)",
                       f"Corte {fecha_corta(datos['corte'])}")
-    txt(ax, 64, y0 + 2 * 264 + 24,
+    txt_ajustado(ax, 64, y0 + 2 * 264 + 24,
         "Crecimiento acumulado desde el corte del Proceso Electoral Federal 2024.",
-        22, MUTED)
+        22)
     pie(ax, datos["corte"], 3, "PE_SEX", sc)
     return guardar(fig, carpeta, "03_crecimiento_pef2024.jpg")
 
@@ -433,9 +474,9 @@ def tarjeta_jovenes(datos: dict, pef: dict, sc: dict, carpeta: Path) -> Path:
     panel_grupo_etario(ax, y0 + 254, "LISTA NOMINAL \u00b7 18 Y 19 A\u00d1OS", AMBAR,
                        datos["jov_lista"], datos["lista"], pef["jov_lista"],
                        "personas en la Lista Nominal")
-    txt(ax, 64, y0 + 2 * 254 + 22,
+    txt_ajustado(ax, 64, y0 + 2 * 254 + 22,
         "J\u00f3venes de 18 y 19 a\u00f1os registrados en el Padr\u00f3n Electoral y la "
-        "Lista Nominal.", 22, MUTED)
+        "Lista Nominal.", 22)
     pie(ax, datos["corte"], 4, "PE_RE y PE_SEX", sc)
     return guardar(fig, carpeta, "04_jovenes_18_19.jpg")
 
@@ -454,9 +495,9 @@ def tarjeta_mayores(datos: dict, pef: dict, sc: dict, carpeta: Path) -> Path:
     panel_grupo_etario(ax, y0 + 254, "LISTA NOMINAL \u00b7 65 Y M\u00c1S", AMBAR,
                        datos["may_lista"], datos["lista"], pef["may_lista"],
                        "personas en la Lista Nominal")
-    txt(ax, 64, y0 + 2 * 254 + 22,
+    txt_ajustado(ax, 64, y0 + 2 * 254 + 22,
         "Poblaci\u00f3n de 65 a\u00f1os y m\u00e1s registrada en el Padr\u00f3n Electoral y "
-        "la Lista Nominal.", 22, MUTED)
+        "la Lista Nominal.", 22)
     pie(ax, datos["corte"], 5, "PE_RE y PE_SEX", sc)
     return guardar(fig, carpeta, "05_mayores_64.jpg")
 
@@ -506,10 +547,10 @@ def tarjeta_origen(datos: dict, sc: dict, carpeta: Path) -> Path:
                  "PADR\u00d3N ELECTORAL", datos["padron"], sc["nombre_ent"])
     barra_origen(ax, 64, y0 + 284, 952, 266, datos, "lista",
                  "LISTA NOMINAL", datos["lista"], sc["nombre_ent"])
-    txt(ax, 64, y0 + 570,
+    txt_ajustado(ax, 64, y0 + 570,
         f"Nativa = nacida en {sc['nombre_ent']}; for\u00e1nea = nacida en otra entidad. "
         "\u201cOtros\u201d = hijo de padres mexicanos y naturalizado.",
-        20, MUTED)
+        20)
     pie(ax, datos["corte"], 6, "PE_EO y PE_SEX", sc)
     return guardar(fig, carpeta, "06_nativos_foraneos.jpg")
 
@@ -525,6 +566,78 @@ def limpiar_carpeta_tarjetas(raiz: Path):
             elemento.unlink()
 
 
+def validar_secciones(conn: sqlite3.Connection, corte: str, entidad: int,
+                      distrito: int | None, incluir_extranjero: bool,
+                      datos: dict):
+    tabla = f"padron_{corte[:4]}_{corte[4:6]}_{corte[6:8]}" if es_fecha(corte) else None
+    if not (tabla and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (tabla,)).fetchone()):
+        return
+    if distrito:
+        cond, args = "CLAVE_ENTIDAD=? AND CLAVE_DISTRITO=?", (entidad, distrito)
+    elif incluir_extranjero:
+        cond, args = "CLAVE_ENTIDAD=?", (entidad,)
+    else:
+        cond, args = "CLAVE_ENTIDAD=? AND CLAVE_DISTRITO != 0", (entidad,)
+    secc = conn.execute(
+        f"SELECT COALESCE(SUM(PADRON_ELECTORAL),0), COALESCE(SUM(LISTA_NOMINAL),0) "
+        f"FROM {tabla} WHERE {cond}", args).fetchone()
+    if tuple(secc) != (datos["padron"], datos["lista"]):
+        raise ValueError(f"El corte {corte} no cuadra con {tabla}: "
+                         f"{tuple(secc)} vs ({datos['padron']}, {datos['lista']})")
+
+
+def obtener_datos(conn: sqlite3.Connection, corte: str, base: str, entidad: int,
+                  distrito: int | None = None, incluir_extranjero: bool = False):
+    corte = normalizar_corte(corte)
+    base = normalizar_corte(base)
+    datos = leer(conn, corte, entidad, distrito, incluir_extranjero)
+    datos_base = leer(conn, base, entidad, distrito, incluir_extranjero)
+    pef = leer(conn, CORTE_PEF, entidad, distrito, incluir_extranjero)
+    validar_secciones(conn, corte, entidad, distrito, incluir_extranjero, datos)
+    return corte, datos, datos_base, pef
+
+
+def construir(datos: dict, datos_base: dict, pef: dict, entidad: int,
+              distrito: int | None, incluir_extranjero: bool, carpeta: Path):
+    sc = ambito(entidad, distrito, incluir_extranjero)
+    rutas = [
+        tarjeta_cifras(datos, sc, carpeta),
+        tarjeta_comparativa(datos, datos_base, sc, carpeta),
+        tarjeta_pef(datos, pef, sc, carpeta),
+        tarjeta_jovenes(datos, pef, sc, carpeta),
+        tarjeta_mayores(datos, pef, sc, carpeta),
+        tarjeta_origen(datos, sc, carpeta),
+    ]
+    return sc, rutas
+
+
+def generar_infografias(corte: str, base: str, entidad: int,
+                        distrito: int | None = None,
+                        incluir_extranjero: bool = False):
+    """Devuelve (tarjetas, sc, datos) con tarjetas = [(nombre, bytes_jpg), ...]."""
+    conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        corte, datos, datos_base, pef = obtener_datos(
+            conn, corte, base, entidad, distrito, incluir_extranjero)
+    finally:
+        conn.close()
+    with tempfile.TemporaryDirectory(prefix="tarjetas_derfe_") as tmp:
+        sc, rutas = construir(datos, datos_base, pef, entidad, distrito,
+                              incluir_extranjero, Path(tmp))
+        tarjetas = [(ruta.name, ruta.read_bytes()) for ruta in rutas]
+    return tarjetas, sc, datos
+
+
+def empaquetar_zip(tarjetas):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for nombre, contenido in tarjetas:
+            zf.writestr(nombre, contenido)
+    return buf.getvalue()
+
+
 def main():
     p = argparse.ArgumentParser(description="Genera tarjetas para Facebook del Monitor DERFE")
     p.add_argument("--corte", default=None, help="Corte principal; por omision el ultimo semanal")
@@ -532,43 +645,29 @@ def main():
     p.add_argument("--entidad", type=int, default=20)
     p.add_argument("--distrito", default="3",
                    help="Distrito (por omision 3); usa 0 o 'todos' para toda la entidad")
+    p.add_argument("--incluir-extranjero", action="store_true",
+                   help="Con toda la entidad, incluir residentes en el extranjero (ID 0)")
     p.add_argument("--salida", default=None)
     p.add_argument("--sin-abrir", action="store_true")
     args = p.parse_args()
 
     texto_distrito = str(args.distrito).strip().lower()
     distrito = None if texto_distrito in ("0", "todos", "all") else int(texto_distrito)
-    sc = ambito(args.entidad, distrito)
+    incluir_extranjero = bool(args.incluir_extranjero and not distrito)
 
     conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    corte = args.corte or ultimo_corte(conn)
-    base = args.base or corte_anterior(conn, corte)
+    corte = normalizar_corte(args.corte) if args.corte else ultimo_corte(conn)
+    base = normalizar_corte(args.base) if args.base else corte_anterior(conn, corte)
     if not base:
         raise SystemExit("No se pudo determinar el corte base; usa --base.")
     if not (BASE_DIR / "logo_ine.png").exists():
         raise SystemExit("Falta logo_ine.png")
 
-    datos = leer(conn, corte, args.entidad, distrito)
-    datos_base = leer(conn, base, args.entidad, distrito)
-    pef = leer(conn, CORTE_PEF, args.entidad, distrito)
-
-    # Cuadres de secciones (solo para cortes con tabla padron_YYYY_MM_DD)
-    tabla = f"padron_{corte[:4]}_{corte[4:6]}_{corte[6:8]}" if es_fecha(corte) else None
-    if tabla and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                              (tabla,)).fetchone():
-        if distrito:
-            secc = conn.execute(
-                f"SELECT COALESCE(SUM(PADRON_ELECTORAL),0), COALESCE(SUM(LISTA_NOMINAL),0) "
-                f"FROM {tabla} WHERE CLAVE_ENTIDAD=? AND CLAVE_DISTRITO=?",
-                (args.entidad, distrito)).fetchone()
-        else:
-            secc = conn.execute(
-                f"SELECT COALESCE(SUM(PADRON_ELECTORAL),0), COALESCE(SUM(LISTA_NOMINAL),0) "
-                f"FROM {tabla} WHERE CLAVE_ENTIDAD=? AND CLAVE_DISTRITO != 0",
-                (args.entidad,)).fetchone()
-        if tuple(secc) != (datos["padron"], datos["lista"]):
-            raise SystemExit(f"El corte {corte} no cuadra con {tabla}: "
-                             f"{secc} vs ({datos['padron']}, {datos['lista']})")
+    try:
+        corte, datos, datos_base, pef = obtener_datos(
+            conn, corte, base, args.entidad, distrito, incluir_extranjero)
+    except ValueError as error:
+        raise SystemExit(str(error))
 
     raiz = BASE_DIR / "tarjetas_facebook"
     if args.salida:
@@ -579,17 +678,12 @@ def main():
         carpeta = raiz / corte
         carpeta.mkdir(parents=True, exist_ok=True)
 
-    rutas = [
-        tarjeta_cifras(datos, sc, carpeta),
-        tarjeta_comparativa(datos, datos_base, sc, carpeta),
-        tarjeta_pef(datos, pef, sc, carpeta),
-        tarjeta_jovenes(datos, pef, sc, carpeta),
-        tarjeta_mayores(datos, pef, sc, carpeta),
-        tarjeta_origen(datos, sc, carpeta),
-    ]
+    sc, rutas = construir(datos, datos_base, pef, args.entidad, distrito,
+                          incluir_extranjero, carpeta)
     (carpeta / f"cifras_{corte}.json").write_text(
         json.dumps({"corte": datos, "base": datos_base, "pef_2024": pef,
-                    "alcance": {"entidad": args.entidad, "distrito": distrito},
+                    "alcance": {"entidad": args.entidad, "distrito": distrito,
+                                "incluye_extranjero": incluir_extranjero},
                     "tablas": {"padron_lista": "PE_SEX.PADRON_ELECTORAL/LISTA_NOMINAL",
                                "edades": "PE_RE.PE_JOVENES_18_19/LNE_JOVENES_18_19/PE_MAS_DE_65/LNE_MAS_DE_65",
                                "origen": "PE_EO.PADRON_*/LISTA_*"}},

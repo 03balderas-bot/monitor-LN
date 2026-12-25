@@ -3296,3 +3296,78 @@ if st.sidebar.button("📥 Generar Reporte PDF"):
     st.sidebar.success("✅ Reporte generado correctamente.")
   except Exception as err:
     st.sidebar.error(f"Error al generar el PDF: {err}")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("🖼️ Infografías para Facebook")
+
+inf_ent, inf_dist, inf_ext = None, None, False
+if alcance == "Entidad Federativa Específica" and cve_entidad_activa:
+  if nivel_geografico == "Por Distrito Específico" and cve_distrito_activo:
+    inf_ent, inf_dist, inf_ext = int(cve_entidad_activa), int(cve_distrito_activo), False
+  elif nivel_geografico == "Total Entidad (Municipios + Extranjero)":
+    inf_ent, inf_dist, inf_ext = int(cve_entidad_activa), None, True
+  elif nivel_geografico == "Solo Municipios (Sin Extranjero ID 0)":
+    inf_ent, inf_dist, inf_ext = int(cve_entidad_activa), None, False
+
+if inf_ent is None:
+  st.sidebar.caption(
+      "Disponibles al elegir una entidad con granularidad «Por Distrito"
+      " Específico», «Total Entidad (Municipios + Extranjero)» o «Solo"
+      " Municipios (Sin Extranjero ID 0)»."
+  )
+else:
+  inf_base = None
+  if modo == "Comparar con Periodo Previo" and corte_base and corte_base != corte_reciente:
+    inf_base = corte_base
+  elif corte_reciente in cortes_lista:
+    idx_inf = cortes_lista.index(corte_reciente)
+    if idx_inf + 1 < len(cortes_lista):
+      inf_base = cortes_lista[idx_inf + 1]
+  if not inf_base:
+    st.sidebar.caption(
+        "No hay un corte anterior al seleccionado para la comparativa; elige"
+        " otro corte principal o el modo «Comparar con Periodo Previo»."
+    )
+  else:
+    st.sidebar.caption(
+        f"Genera las 6 tarjetas «Sabías que…» (JPG 1080 × 1080) de"
+        f" {nombre_header} al corte {formatear_corte(corte_reciente)}, con"
+        f" comparativa vs {formatear_corte(inf_base)}."
+    )
+    firma_inf = (str(corte_reciente), str(inf_base), inf_ent, inf_dist, inf_ext)
+    if st.sidebar.button("🖼️ Generar Infografías (JPG)", key="btn_generar_infografias"):
+      try:
+        with st.spinner("Generando infografías para Facebook..."):
+          import tarjetas_facebook as tf
+          tarjetas_inf, sc_inf, datos_inf = tf.generar_infografias(
+              corte_reciente, inf_base, inf_ent, inf_dist, inf_ext)
+          zip_inf = tf.empaquetar_zip(tarjetas_inf)
+        st.session_state["infografias_derfe"] = {
+            "firma": firma_inf,
+            "tarjetas": tarjetas_inf,
+            "zip": zip_inf,
+            "titulo": f"{sc_inf['titulo']} · corte {formatear_corte(corte_reciente)}",
+        }
+      except Exception as err:
+        st.session_state.pop("infografias_derfe", None)
+        st.sidebar.error(f"Error al generar las infografías: {err}")
+    inf_guardadas = st.session_state.get("infografias_derfe")
+    if inf_guardadas and inf_guardadas["firma"] == firma_inf:
+      etiqueta_ent = f"D{inf_dist:02d}" if inf_dist else f"E{inf_ent:02d}"
+      st.sidebar.download_button(
+          label="⬇️ Descargar Infografías (ZIP)",
+          data=inf_guardadas["zip"],
+          file_name=f"Infografias_Facebook_{etiqueta_ent}_{corte_reciente}.zip",
+          mime="application/zip",
+          key="dl_infografias_zip",
+      )
+      with st.sidebar.expander("Descargar tarjetas individuales (JPG)"):
+        for nombre_inf, bytes_inf in inf_guardadas["tarjetas"]:
+          st.download_button(
+              label=nombre_inf.replace(".jpg", "").replace("_", " "),
+              data=bytes_inf,
+              file_name=nombre_inf,
+              mime="image/jpeg",
+              key=f"dl_inf_{nombre_inf}",
+          )
+      st.sidebar.success(f"✅ Infografías generadas: {inf_guardadas['titulo']}")
